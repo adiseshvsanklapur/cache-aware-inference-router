@@ -1,0 +1,17 @@
+FROM debian:bookworm-slim AS build
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    build-essential cmake git libboost-system1.74-dev libssl-dev ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+RUN cmake -B build -DCMAKE_BUILD_TYPE=Release -DCAR_BUILD_TESTS=OFF \
+    && cmake --build build -j"$(nproc)" --target car_router
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libboost-system1.74 libssl3 ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /src/build/car_router /usr/local/bin/car_router
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/car_router"]
+CMD ["--config", "/etc/car/config.json"]

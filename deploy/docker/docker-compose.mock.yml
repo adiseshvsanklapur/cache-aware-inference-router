@@ -1,0 +1,18 @@
+services:
+  replica-0:
+    build:
+      context: ../../tools/mock_replica
+    command: ["python3", "mock_replica.py", "--port", "9000", "--replica-id", "0"]
+    ports: ["9000:9000"]
+
+  replica-1:
+    build:
+      context: ../../tools/mock_replica
+    command: ["python3", "mock_replica.py", "--port", "9000", "--replica-id", "1"]
+    ports: ["9001:9000"]
+
+  replica-2:
+    build:
+      context: ../../tools/mock_replica
+    command: ["python3", "mock_replica.py", "--port", "9000", "--replica-id", "2"]
+    ports: ["9002:9000"]

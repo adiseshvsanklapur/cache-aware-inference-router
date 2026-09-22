@@ -1,0 +1,16 @@
+build/
+build-*/
+cmake-build-*/
+*.o
+*.obj
+compile_commands.json
+.cache/
+*.log
+
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+.DS_Store
+*.swp
