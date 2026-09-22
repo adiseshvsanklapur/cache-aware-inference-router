@@ -82,3 +82,31 @@ TEST_CASE("no healthy replicas yields nullopt", "[routing_policy]") {
 
   CHECK_FALSE(routing.Route(LongPrompt(400)).has_value());
 }
+
+TEST_CASE("baseline mode ignores prefix matches and round robins",
+          "[routing_policy]") {
+  ReplicaPool pool(TwoReplicas());
+  PrefixTrie trie;
+  RoutingPolicy routing(trie, pool, /*cache_aware=*/false);
+
+  auto prompt = LongPrompt(500);
+  routing.RecordCompletion(prompt, /*replica_id=*/1);  // should be ignored
+
+  auto first = routing.Route(prompt);
+  auto second = routing.Route(prompt);
+  REQUIRE(first.has_value());
+  REQUIRE(second.has_value());
+  CHECK(first->reason == RouteReason::kRoundRobinBaseline);
+  CHECK(second->reason == RouteReason::kRoundRobinBaseline);
+  CHECK(first->replica_id != second->replica_id);
+}
+
+TEST_CASE("baseline mode yields nullopt when no replicas healthy",
+          "[routing_policy]") {
+  ReplicaPool pool(TwoReplicas());
+  PrefixTrie trie;
+  RoutingPolicy routing(trie, pool, /*cache_aware=*/false);
+  for (auto* r : pool.HealthyReplicas()) r->SetHealth(ReplicaHealth::kUnreachable);
+
+  CHECK_FALSE(routing.Route(LongPrompt(600)).has_value());
+}

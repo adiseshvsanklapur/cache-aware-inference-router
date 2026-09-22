@@ -1,0 +1,60 @@
+## Real vLLM replica fleet, headless-Service-addressed so each pod gets
+## a stable DNS name (vllm-replica-N.vllm-headless...) — matched by
+## router-deployment.yaml's ConfigMap. Requires GPU nodes (nodeSelector/
+## tolerations below assume a standard NVIDIA GPU node pool; adjust to
+## your cluster).
+apiVersion: v1
+kind: Service
+metadata:
+  name: vllm-headless
+spec:
+  clusterIP: None
+  selector:
+    app: vllm-replica
+  ports:
+    - port: 8000
+      targetPort: 8000
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: vllm-replica
+spec:
+  serviceName: vllm-headless
+  replicas: 3
+  selector:
+    matchLabels:
+      app: vllm-replica
+  template:
+    metadata:
+      labels:
+        app: vllm-replica
+    spec:
+      nodeSelector:
+        nvidia.com/gpu.present: "true"
+      tolerations:
+        - key: nvidia.com/gpu
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: vllm
+          image: vllm/vllm-openai:latest
+          args:
+            - --model=Qwen/Qwen2.5-1.5B-Instruct
+            - --enable-prefix-caching
+            - --gpu-memory-utilization=0.85
+            - --max-model-len=4096
+            - --port=8000
+          ports:
+            - containerPort: 8000
+          resources:
+            limits:
+              nvidia.com/gpu: "1"
+          readinessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 60
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 8000 }
+            initialDelaySeconds: 90
+            periodSeconds: 20

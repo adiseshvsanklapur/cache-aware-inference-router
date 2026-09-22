@@ -2,11 +2,15 @@
 
 namespace car {
 
-RoutingPolicy::RoutingPolicy(PrefixTrie& trie, ReplicaPool& pool)
-    : trie_(trie), pool_(pool) {}
+RoutingPolicy::RoutingPolicy(PrefixTrie& trie, ReplicaPool& pool, bool cache_aware)
+    : trie_(trie), pool_(pool), cache_aware_(cache_aware) {}
 
 std::optional<RouteDecision> RoutingPolicy::Route(
     const std::vector<TokenId>& prompt_tokens) {
+  if (!cache_aware_) {
+    return RouteRoundRobin();
+  }
+
   if (auto match = trie_.LongestPrefixMatch(prompt_tokens);
       match && match->matched_tokens >= kMinPrefixMatchTokens) {
     if (Replica* r = pool_.Get(match->replica_id);
@@ -24,8 +28,16 @@ std::optional<RouteDecision> RoutingPolicy::Route(
   return std::nullopt;
 }
 
+std::optional<RouteDecision> RoutingPolicy::RouteRoundRobin() {
+  auto healthy = pool_.HealthyReplicas();
+  if (healthy.empty()) return std::nullopt;
+  auto idx = round_robin_cursor_.fetch_add(1, std::memory_order_relaxed) % healthy.size();
+  return RouteDecision{healthy[idx]->id(), RouteReason::kRoundRobinBaseline, 0};
+}
+
 void RoutingPolicy::RecordCompletion(const std::vector<TokenId>& full_sequence,
                                       ReplicaId replica_id) {
+  if (!cache_aware_) return;
   trie_.Insert(full_sequence, replica_id);
 }
 

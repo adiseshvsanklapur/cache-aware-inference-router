@@ -32,7 +32,14 @@ useful match.
 - **Proxy server** (`include/car/openai_proxy.hpp`): async Boost.Beast HTTP
   server. Parses the prompt out of the request body, routes, forwards to
   the chosen replica, and records the full prompt+completion back into the
-  trie so the *next* turn in a conversation routes correctly too.
+  trie so the *next* turn in a conversation routes correctly too. Every
+  response carries `X-Car-Cache: hit|miss` and `X-Car-Route-Us` (routing
+  decision time in microseconds, excluding upstream generation), and
+  `GET /metrics` exposes the same as Prometheus counters/gauges.
+- **Baseline mode** (`cache_aware: false` in router config): routes with
+  plain round robin instead of the prefix trie, so the same router binary
+  can be pointed at the same replica fleet to measure the latency delta
+  cache-aware routing actually provides.
 
 This is a router-side heuristic, not a query into vLLM's real cache
 state — it infers affinity from routing history rather than patching vLLM
@@ -51,8 +58,12 @@ tools/mock_replica/  FastAPI stand-in for vLLM — same API shape, simulated
 tools/verify/        C++ harness: replays prompts through router vs. direct
                       engine, diffs completions token-for-token, reports
                       p50/p99 latency
-deploy/docker/       Dockerfiles + compose for local multi-replica dev
-deploy/k8s/          Deployment/Service manifests for a real vLLM fleet
+deploy/docker/       Dockerfiles + compose for both mock (CPU) and real
+                      vLLM (GPU) multi-replica stacks
+deploy/k8s/          Deployment/StatefulSet/Service manifests for a real
+                      GPU-backed vLLM fleet + the router in front of it
+deploy/config.*.json Router configs for each target (mock, real vLLM
+                      cache-aware, real vLLM baseline round-robin)
 ```
 
 ## Building
@@ -89,31 +100,77 @@ curl -s localhost:8080/metrics
 ## Verifying against real vLLM
 
 The mock replica is for fast local iteration only — it does not run a real
-model, so it can't validate output correctness. The numbers in this
-project's writeup (latency, cache hit rate, output equivalence) come from
-running the verification harness against actual vLLM replicas:
+model, so it can't validate output correctness or produce real latency
+numbers. This requires an NVIDIA GPU, which this dev environment does not
+have; run this section on a rented GPU box (e.g. a single-GPU instance is
+enough for a small model).
+
+**1. Bring up a real 3-replica vLLM fleet:**
 
 ```sh
-python3 tools/verify/gen_prompts.py --count 500 --out prompts.txt
+VLLM_MODEL=Qwen/Qwen2.5-1.5B-Instruct \
+docker compose -f deploy/docker/docker-compose.vllm.yml up --build
+```
 
+This also builds and starts the router against
+`deploy/config.vllm-local.json` (cache-aware mode), listening on `:8080`.
+Wait for all three `vllm-replica-*` containers to report healthy
+(`--enable-prefix-caching` is on by default in the compose command) before
+sending traffic — first boot downloads model weights and can take a few
+minutes.
+
+**2. Generate a realistic prompt corpus** (shared system prompts,
+few-shot templates, and multi-turn conversations with growing shared
+prefixes — the traffic shape prefix caching actually targets):
+
+```sh
+python3 tools/verify/gen_prompts.py --count 2000 --out prompts.txt
+```
+
+**3. Run the verification harness** against the router and, separately,
+straight to one vLLM replica with `temperature=0`:
+
+```sh
 ./build/tools/verify/car_verify \
   --router-host 127.0.0.1 --router-port 8080 \
   --direct-host 127.0.0.1 --direct-port 9000 \
+  --model Qwen/Qwen2.5-1.5B-Instruct \
   --prompts prompts.txt --count 50000 --max-tokens 32
 ```
 
-This sends every prompt through the router and, separately, straight to a
-fixed vLLM replica with `temperature=0`, and fails (exit code 2) on any
-token-level divergence between the two paths.
+This fails (exit code 2) on any token-level divergence between router and
+direct-engine output, and prints p50/p99 latency, cache hit rate, and
+routing-decision-only overhead (from the `X-Car-Route-Us` response
+header — isolated from upstream generation time, which is what the
+"router overhead" claim is actually about). Re-run mid-pass with `docker
+compose kill vllm-replica-1` (or similar) to exercise the replica-failure
+path — the router should fail over to the other two replicas with zero
+divergence.
+
+**4. Get the p99 delta this router buys** by starting a second router
+instance against the same fleet with `deploy/config.vllm-baseline.json`
+(`cache_aware: false`, plain round robin), running the harness against it
+too, and diffing the two `router p99` numbers.
 
 ## Status
 
-Early scaffold: core routing logic (trie, policy, replica pool) is
-implemented and unit-tested; the HTTP proxy and verification harness are
-implemented but not yet run against a live vLLM fleet. See `deploy/k8s/`
-for the target deployment shape. Connection pooling, streaming responses,
-and a real BPE tokenizer (currently a word-hash stand-in used only for
-prefix-matching, not decoding) are open follow-ups.
+Core routing logic (trie, policy, replica pool), the OpenAI-compatible
+proxy, and the verification harness are implemented and unit-tested (see
+`ctest --test-dir build`). A cache-aware/baseline toggle
+(`cache_aware` in router config) and routing-only latency instrumentation
+(`X-Car-Route-Us` header, `car_routing_us_*` metrics) exist specifically
+to produce defensible p99-delta and overhead numbers from a real run.
+
+**Not yet done: an actual run against live vLLM replicas.** Everything
+above builds, passes its unit tests, and has been smoke-tested against the
+mock replica, but the latency/hit-rate/verification numbers this project
+is meant to report have not yet been measured on real hardware — that's
+the next and last step. See `deploy/docker/docker-compose.vllm.yml` and
+`deploy/k8s/vllm-statefulset.yaml` for the target deployment shape.
+
+Connection pooling, streaming responses, and a real BPE tokenizer
+(currently a word-hash stand-in used only for prefix-matching, not
+decoding) are open follow-ups beyond the initial verification pass.
 
 ## License
 

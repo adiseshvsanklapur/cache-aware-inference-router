@@ -28,8 +28,10 @@ namespace {
 struct RunResult {
   std::size_t total{0};
   std::size_t divergences{0};
+  std::size_t cache_hits{0};
   std::vector<std::int64_t> router_latency_us;
   std::vector<std::int64_t> direct_latency_us;
+  std::vector<std::int64_t> routing_only_us;
 };
 
 std::string ExtractCompletionText(const std::string& body) {
@@ -64,6 +66,7 @@ int main(int argc, char** argv) {
       ("direct-host", "Direct engine host", cxxopts::value<std::string>()->default_value("127.0.0.1"))
       ("direct-port", "Direct engine port", cxxopts::value<std::uint16_t>()->default_value("9000"))
       ("prompts", "Path to newline-delimited prompt file", cxxopts::value<std::string>())
+      ("model", "Model name to send in each request", cxxopts::value<std::string>()->default_value("verify"))
       ("n,count", "Number of generations to run", cxxopts::value<std::size_t>()->default_value("1000"))
       ("max-tokens", "max_tokens per request", cxxopts::value<int>()->default_value("32"))
       ("seed", "Deterministic decoding (temperature=0) for exact diffing", cxxopts::value<bool>()->default_value("true"))
@@ -96,6 +99,7 @@ int main(int argc, char** argv) {
   const auto router_port = args["router-port"].as<std::uint16_t>();
   const std::string direct_host = args["direct-host"].as<std::string>();
   const auto direct_port = args["direct-port"].as<std::uint16_t>();
+  const std::string model = args["model"].as<std::string>();
 
   asio::io_context ioc;
   car::HttpClient router_client(ioc);
@@ -111,7 +115,7 @@ int main(int argc, char** argv) {
     for (std::size_t i = 0; i < n; ++i) {
       const std::string& prompt = prompts[dist(rng)];
       json body = {
-          {"model", "verify"},
+          {"model", model},
           {"prompt", prompt},
           {"max_tokens", max_tokens},
           {"temperature", 0.0},
@@ -132,6 +136,12 @@ int main(int argc, char** argv) {
           std::chrono::duration_cast<std::chrono::microseconds>(t1 - t0).count());
       result.direct_latency_us.push_back(
           std::chrono::duration_cast<std::chrono::microseconds>(t2 - t1).count());
+      if (router_res.routing_us >= 0) {
+        result.routing_only_us.push_back(router_res.routing_us);
+      }
+      if (router_res.cache_hit) {
+        ++result.cache_hits;
+      }
 
       if (!router_res.ok() || !direct_res.ok()) {
         std::cerr << "request " << i << " failed (router=" << router_res.status
@@ -156,13 +166,25 @@ int main(int argc, char** argv) {
 
   ioc.run();
 
+  const double hit_rate =
+      result.total > 0 ? 100.0 * static_cast<double>(result.cache_hits) /
+                              static_cast<double>(result.total)
+                        : 0.0;
+
   std::cout << "\n=== Verification summary ===\n"
-            << "total generations : " << result.total << "\n"
-            << "divergences        : " << result.divergences << "\n"
-            << "router p50 (us)    : " << Percentile(result.router_latency_us, 0.50) << "\n"
-            << "router p99 (us)    : " << Percentile(result.router_latency_us, 0.99) << "\n"
-            << "direct p50 (us)    : " << Percentile(result.direct_latency_us, 0.50) << "\n"
-            << "direct p99 (us)    : " << Percentile(result.direct_latency_us, 0.99) << "\n";
+            << "total generations  : " << result.total << "\n"
+            << "divergences         : " << result.divergences << "\n"
+            << "cache hit rate      : " << hit_rate << "%\n"
+            << "router p50 (us)     : " << Percentile(result.router_latency_us, 0.50) << "\n"
+            << "router p99 (us)     : " << Percentile(result.router_latency_us, 0.99) << "\n"
+            << "direct p50 (us)     : " << Percentile(result.direct_latency_us, 0.50) << "\n"
+            << "direct p99 (us)     : " << Percentile(result.direct_latency_us, 0.99) << "\n"
+            << "routing-only p50 (us): " << Percentile(result.routing_only_us, 0.50) << "\n"
+            << "routing-only p99 (us): " << Percentile(result.routing_only_us, 0.99) << "\n"
+            << "\nTo get the p99 delta this router provides, re-run with\n"
+            << "--router-port pointed at a router started with\n"
+            << "deploy/config.vllm-baseline.json (cache_aware=false) and diff\n"
+            << "the two 'router p99' numbers.\n";
 
   return result.divergences == 0 ? 0 : 2;
 }

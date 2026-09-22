@@ -1,0 +1,63 @@
+## Real-vLLM stack for GPU verification runs. Requires a CUDA-capable
+## host with the NVIDIA Container Toolkit installed (nvidia-docker2).
+## Not runnable on this dev machine (no NVIDIA GPU) — this file is the
+## deployment shape to run as-is on a rented GPU box.
+##
+## Model defaults to a small (~1B) checkpoint so a verification pass
+## is cheap on a single GPU. Override with VLLM_MODEL for a larger one.
+##
+##   VLLM_MODEL=meta-llama/Llama-3.2-1B-Instruct \
+##   docker compose -f deploy/docker/docker-compose.vllm.yml up --build
+##
+## Bring the router up separately against deploy/config.vllm-local.json
+## (cache-aware) or deploy/config.vllm-baseline.json (round-robin, for
+## the p99 comparison) once all three replicas report healthy.
+x-vllm-common: &vllm-common
+  image: vllm/vllm-openai:latest
+  environment:
+    - VLLM_MODEL=${VLLM_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}
+  command: >
+    --model ${VLLM_MODEL:-Qwen/Qwen2.5-1.5B-Instruct}
+    --enable-prefix-caching
+    --gpu-memory-utilization 0.85
+    --max-model-len 4096
+    --port 8000
+  deploy:
+    resources:
+      reservations:
+        devices:
+          - driver: nvidia
+            count: 1
+            capabilities: [gpu]
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+    interval: 10s
+    timeout: 5s
+    retries: 12
+    start_period: 120s
+
+services:
+  vllm-replica-0:
+    <<: *vllm-common
+    ports: ["9000:8000"]
+
+  vllm-replica-1:
+    <<: *vllm-common
+    ports: ["9001:8000"]
+
+  vllm-replica-2:
+    <<: *vllm-common
+    ports: ["9002:8000"]
+
+  car-router:
+    build:
+      context: ../..
+      dockerfile: deploy/docker/Dockerfile.router
+    depends_on:
+      vllm-replica-0: { condition: service_healthy }
+      vllm-replica-1: { condition: service_healthy }
+      vllm-replica-2: { condition: service_healthy }
+    ports: ["8080:8080"]
+    volumes:
+      - ../config.vllm-local.json:/etc/car/config.json:ro
+    command: ["--config", "/etc/car/config.json"]

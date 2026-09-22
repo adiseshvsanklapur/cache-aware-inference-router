@@ -1,0 +1,12 @@
+{
+  "listen_host": "0.0.0.0",
+  "listen_port": 8081,
+  "worker_threads": 4,
+  "cache_ttl_ms": 300000,
+  "cache_aware": false,
+  "replicas": [
+    { "host": "vllm-replica-0", "port": 8000 },
+    { "host": "vllm-replica-1", "port": 8000 },
+    { "host": "vllm-replica-2", "port": 8000 }
+  ]
+}

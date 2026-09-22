@@ -35,7 +35,7 @@ int main(int argc, char** argv) {
 
   car::ReplicaPool pool(config.replicas);
   car::PrefixTrie trie(config.cache_ttl);
-  car::RoutingPolicy routing(trie, pool);
+  car::RoutingPolicy routing(trie, pool, config.cache_aware);
   car::WordHashTokenizer tokenizer;
 
   boost::asio::io_context ioc{config.worker_threads};

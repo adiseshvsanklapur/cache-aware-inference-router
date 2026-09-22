@@ -131,7 +131,11 @@ asio::awaitable<void> OpenAiProxyServer::HandleConnection(tcp::socket socket) {
     const std::string prompt_text = ExtractPromptText(body);
     const auto tokens = tokenizer_.Encode(prompt_text);
 
+    const auto route_start = std::chrono::steady_clock::now();
     auto decision = routing_.Route(tokens);
+    const auto routing_us = std::chrono::duration_cast<std::chrono::microseconds>(
+                                 std::chrono::steady_clock::now() - route_start)
+                                 .count();
     if (!decision) {
       Metrics::Instance().RecordFailure();
       auto res = MakeJsonResponse(http::status::service_unavailable,
@@ -150,7 +154,7 @@ asio::awaitable<void> OpenAiProxyServer::HandleConnection(tcp::socket socket) {
     const auto elapsed_us = std::chrono::duration_cast<std::chrono::microseconds>(
                                  std::chrono::steady_clock::now() - start)
                                  .count();
-    Metrics::Instance().RecordRequest(cache_hit, elapsed_us);
+    Metrics::Instance().RecordRequest(cache_hit, elapsed_us, routing_us);
 
     if (!upstream_res.ok()) {
       Metrics::Instance().RecordFailure();
@@ -189,6 +193,7 @@ asio::awaitable<void> OpenAiProxyServer::HandleConnection(tcp::socket socket) {
     res.set(http::field::content_type, "application/json");
     res.set("X-Car-Replica", std::to_string(replica->id()));
     res.set("X-Car-Cache", cache_hit ? "hit" : "miss");
+    res.set("X-Car-Route-Us", std::to_string(routing_us));
     res.body() = upstream_res.body;
     res.prepare_payload();
     co_await http::async_write(stream, res, asio::use_awaitable);

@@ -11,6 +11,12 @@ namespace car {
 struct HttpResponse {
   int status{0};
   std::string body;
+  // Value of the X-Car-Route-Us response header (routing-decision-only
+  // latency in microseconds), or -1 if absent (e.g. the direct-engine
+  // path, which doesn't go through the router).
+  std::int64_t routing_us{-1};
+  // True if X-Car-Cache: hit was present (router responses only).
+  bool cache_hit{false};
   bool ok() const { return status >= 200 && status < 300; }
 };
 

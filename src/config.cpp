@@ -19,6 +19,7 @@ RouterConfig RouterConfig::LoadFromFile(const std::string& path) {
   cfg.listen_host = j.value("listen_host", cfg.listen_host);
   cfg.listen_port = j.value("listen_port", cfg.listen_port);
   cfg.worker_threads = j.value("worker_threads", cfg.worker_threads);
+  cfg.cache_aware = j.value("cache_aware", cfg.cache_aware);
   if (j.contains("cache_ttl_ms")) {
     cfg.cache_ttl = std::chrono::milliseconds(j.at("cache_ttl_ms").get<long long>());
   }

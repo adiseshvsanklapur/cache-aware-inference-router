@@ -47,7 +47,18 @@ asio::awaitable<HttpResponse> HttpClient::Post(
     beast::error_code ec;
     stream.socket().shutdown(tcp::socket::shutdown_both, ec);
 
-    co_return HttpResponse{static_cast<int>(res.result_int()), std::move(res.body())};
+    std::int64_t routing_us = -1;
+    if (auto it = res.find("X-Car-Route-Us"); it != res.end()) {
+      try {
+        routing_us = std::stoll(std::string(it->value()));
+      } catch (const std::exception&) {
+      }
+    }
+    const bool cache_hit = res.find("X-Car-Cache") != res.end() &&
+                            res.at("X-Car-Cache") == "hit";
+
+    co_return HttpResponse{static_cast<int>(res.result_int()), std::move(res.body()),
+                            routing_us, cache_hit};
   } catch (const std::exception&) {
     co_return HttpResponse{0, "upstream request failed"};
   }
